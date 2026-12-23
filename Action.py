@@ -1,4 +1,4 @@
-from numpy import zeros, bool
+from numpy import zeros, bool_
 
 from typing import List
 from Player import Player
@@ -13,7 +13,7 @@ class Action(object):
     self.coordinates = coordinates
 
   def representation(self, gridsize: int):
-    representation = zeros((2, gridsize, gridsize), dtype = bool)
+    representation = zeros((2, gridsize, gridsize), dtype = bool_)
     representation[0 if self.player.player == -1 else 1, self.coordinates] = 1
     return representation
 
@@ -28,12 +28,12 @@ class Action(object):
 
 
 class ActionHistory(object):
-  def __init__(self, history: List[Action] = [], action_space_size: int = 60):
-    self.history = history
+  def __init__(self, history: List[Action] = None, action_space_size: int = 60):
+    self.history = history if history is not None else []
     self.action_space_size = action_space_size
 
   def clone(self):
-    return ActionHistory(self.history, self.action_space_size)
+    return ActionHistory(list(self.history), self.action_space_size)
 
   def add_action(self, action: Action):
     self.history.append(action)

@@ -6,13 +6,11 @@ from datetime import datetime
 from os import listdir
 from pathlib import Path as pathlibPath
 from numpy.random import choice
-from threading import Thread
+from threading import Thread, Event, Lock
 from time import sleep
+from copy import deepcopy
 from torch import no_grad, from_numpy, cuda, int64, Tensor
 from torch.nn.functional import log_softmax
-from torch import sum as torchsum
-from torch import mean as torchmean
-from torch import log as torchlog
 
 from Games.Othello import Othello
 from MuZeroGameWrapper import MuZeroGameWrapper
@@ -26,17 +24,6 @@ from MinMax import MinMax
 from Storage import SharedStorage
 from ReplayBuffer import ReplayBuffer
 
-from ctypes import CDLL, c_float, c_double, c_int
-from os.path import abspath
-
-so_file = "c_functions.so"
-f = CDLL(abspath(so_file))
-f.calc_pb_c.argtypes = [c_double, c_double, c_float, c_float]
-f.calc_pb_c.restype = c_double
-
-f.ucb_score.argtypes = [c_double, c_double, c_float, c_float, c_double, c_int, c_float, c_float]
-f.ucb_score.restype = c_double
-
 pathlibPath('Data').mkdir(parents=True, exist_ok=True)
 pathlibPath('Games').mkdir(parents=True, exist_ok=True)
 
@@ -45,7 +32,9 @@ def currentTime():
     cpu_usage = cpu_percent()
     return f'{datetime.now().strftime("%H:%M:%S")} ram/cpu usage: {ram_usage}/{cpu_usage}:'
 
-def muzero(config: MuZeroConfig, game, optimizer, network: Network = None, storage: SharedStorage = SharedStorage(), game_history = None):
+def muzero(config: MuZeroConfig, game, optimizer, network: Network = None, storage: SharedStorage = None, game_history = None):
+    if storage is None:
+        storage = SharedStorage()
     if not network:
         network = storage.latest_network(config)
     replay_buffer = ReplayBuffer(config)
@@ -54,12 +43,14 @@ def muzero(config: MuZeroConfig, game, optimizer, network: Network = None, stora
         replay_buffer.buffer = game_history
 
     num_decimals = 3
+    stop_event = Event()
+    replay_lock = Lock()
 
     selfplay_threads = []
     for _ in range(config.num_threads):
-        selfplay_threads.append(
-            Thread(target = selfPlay, args = (config, storage, replay_buffer, game)).start()
-            )
+        thread = Thread(target = selfPlay, args = (config, storage, replay_buffer, game, stop_event, replay_lock), daemon=True)
+        thread.start()
+        selfplay_threads.append(thread)
 
     while len(replay_buffer.buffer) == 0:
         sleep(1)
@@ -76,8 +67,10 @@ def muzero(config: MuZeroConfig, game, optimizer, network: Network = None, stora
 
         network.train()
 
-        batch = replay_buffer.sample_batch(config.num_unroll_steps, config.td_steps)
-        policy_loss, value_loss = 0, 0
+        with replay_lock:
+            batch = replay_buffer.sample_batch(config.num_unroll_steps, config.td_steps)
+        policy_loss = Tensor([0.]).to(config.torch_device)
+        value_loss = Tensor([0.]).to(config.torch_device)
 
         #run through selected games and calculate loss
         for image, actions, targets in batch:
@@ -99,17 +92,13 @@ def muzero(config: MuZeroConfig, game, optimizer, network: Network = None, stora
                 _, prediction_value, prediction_policy = p
                 target_value, _, target_policy = t
 
-                if(len(target_policy) == 0):
-                    continue
-
-                target_policy = from_numpy(np.array(target_policy)).to(config.torch_device)
-                
-                log_probs = log_softmax(prediction_policy, dim=1)
-                p_l = -(log_probs * target_policy).sum() / log_probs.shape[1]
-
-                policy_loss += p_l
-                
                 value_loss += ((Tensor([target_value]).to(config.torch_device) - prediction_value)**2).sum()
+
+                if(len(target_policy) != 0):
+                    target_policy = from_numpy(np.array(target_policy)).to(config.torch_device)
+                    log_probs = log_softmax(prediction_policy, dim=1)
+                    p_l = -(log_probs * target_policy).sum() / log_probs.shape[1]
+                    policy_loss += p_l
 
         #set gradients to zero
         optimizer.zero_grad()
@@ -125,16 +114,17 @@ def muzero(config: MuZeroConfig, game, optimizer, network: Network = None, stora
         if((epoch) % 1 == 0):
             print(f'{currentTime()} epoch {epoch}/{config.training_steps}, buffer: {len(replay_buffer.buffer)}/{config.window_size}, p_loss: {round(policy_loss.item(), num_decimals)}, v_loss: {round(value_loss.item(), num_decimals)}')
         
-    for t in selfplay_threads:
-        t.stop()
-    
-    storage.save_network(i, network)
-    saveNetwork(str(config.training_steps), network, replay_buffer.buffer)
+    stop_event.set()
+    for thread in selfplay_threads:
+        thread.join()
 
-    return storage.latest_network()
+    storage.save_network(config.training_steps, network)
+    saveNetwork(str(config.training_steps), network, optimizer, replay_buffer.buffer)
 
-def selfPlay(config: MuZeroConfig, storage: SharedStorage, replay_buffer: ReplayBuffer, game):
-    while True:
+    return storage.latest_network(config)
+
+def selfPlay(config: MuZeroConfig, storage: SharedStorage, replay_buffer: ReplayBuffer, game, stop_event: Event, replay_lock: Lock):
+    while not stop_event.is_set():
     #for i in range(1, config.num_selfplay + 1):
         #print(f'{currentTime()} selfplay {i} of {config.num_selfplay}')
         network = storage.latest_network(config)
@@ -142,47 +132,36 @@ def selfPlay(config: MuZeroConfig, storage: SharedStorage, replay_buffer: Replay
         wrapper = MuZeroGameWrapper(game, config)
         wrapper = play(wrapper, network, config)
 
-        replay_buffer.save_game(wrapper)
+        with replay_lock:
+            replay_buffer.save_game(wrapper)
 
 def MCTS(config: MuZeroConfig, root_node: Node, game_wrapper: MuZeroGameWrapper, network: Network, minmax: MinMax):
     game_wrapper_history_len = len(game_wrapper.action_history.history)
     for epoch in range(config.num_simulations):
-        #print(f'{currentTime()} epoch: {epoch}')
         node = root_node
-        game_wrapper.action_history.history = game_wrapper.action_history.history[:game_wrapper_history_len]
         history = game_wrapper.action_history.clone()
+        history.history = history.history[:game_wrapper_history_len]
         path = [root_node]
+        try:
+            simulated_game = game_wrapper.game_object(grid_size=game_wrapper.game.grid_size)
+        except TypeError:
+            simulated_game = game_wrapper.game_object()
+        for action in history.history:
+            simulated_game.makeMove(action.coordinates, action.player.player)
+
         #traverse the tree by ucb until leaf found
         while node.expanded():
             #select subnode by ucb
             top_score, top_action, top_subnode = -np.inf, None, None
 
             for action, subnode in node.children:
-                try:
-                    pb_c = f.calc_pb_c(node.visit_count, subnode.visit_count, config.pb_c_base, config.pb_c_init)
-                    score = f.ucb_score(pb_c, subnode.prior, subnode.discount, subnode.reward, subnode.value(),
-                                        len(subnode.children), minmax.maximum, minmax.minimum)
+                pb_c = (np.log((1 + node.visit_count + config.pb_c_base) / config.pb_c_base) + config.pb_c_init) * (
+                    np.sqrt(node.visit_count) / (subnode.visit_count + 1))
+                score = pb_c * subnode.prior
 
-                except Exception as inst:
-                    print('MCTS c failed')
-                    print(type(inst))
-                    print(inst.args)
-                    print(inst)
-                    
-                    pb_c = (np.log((1 + node.visit_count + config.pb_c_base) / config.pb_c_base) + config.pb_c_init) * (
-                        np.sqrt(node.visit_count) / (subnode.visit_count + 1)) 
-
-                    score = pb_c * subnode.prior
-
-                    if subnode.expanded():
-                        qvalue = subnode.discount * subnode.value() + subnode.reward
-
-                        if qvalue > 1:
-                            qvalue = 1.
-                        elif qvalue < 0:
-                            qvalue = 0.
-                            
-                        score += minmax.normalize(qvalue)
+                if subnode.expanded():
+                    qvalue = subnode.discount * subnode.value() + subnode.reward
+                    score += minmax.normalize(qvalue)
 
                 if score > top_score:
                     top_score = score
@@ -193,24 +172,42 @@ def MCTS(config: MuZeroConfig, root_node: Node, game_wrapper: MuZeroGameWrapper,
             node = top_subnode
             path.append(top_subnode)
             history.add_action(top_action)
+            simulated_game.makeMove(top_action.coordinates, top_action.player.player)
 
         #next state based on previous hidden state and action
-        with no_grad():
-            hidden_state, policy, value = network.recurrent_inference(config, path[-2].hidden_state, history.last_action())
+        if simulated_game.winner is None:
+            with no_grad():
+                hidden_state, policy, value = network.recurrent_inference(config, path[-2].hidden_state, history.last_action())
 
-        #every possible move in action space
-        actions = [Action(idx, node.to_play, divmod(idx, config.board_gridsize)) for idx in range(config.action_space_size)]
-        node.expand(actions, hidden_state, policy, value)
+            legal_moves = simulated_game.validMoves(simulated_game.current_player)
+            actions = [
+                Action(y * config.board_gridsize + x, node.to_play, [x, y])
+                for y in range(config.board_gridsize)
+                for x in range(config.board_gridsize)
+                if [x, y] in legal_moves
+            ]
+            next_players = {}
+            for action in actions:
+                next_game = deepcopy(simulated_game)
+                next_game.makeMove(action.coordinates, action.player.player)
+                next_player = next_game.current_player if next_game.winner is None else action.player.player
+                next_players[action.index] = Player(next_player)
+            node.expand(actions, hidden_state, policy, value, next_players)
+        else:
+            if simulated_game.winner == 0:
+                value = Tensor([0.]).to(config.torch_device)
+            else:
+                value = Tensor([1. if simulated_game.winner == node.to_play.player else -1.]).to(config.torch_device)
 
         #propagate the evaluation up the tree
-        for node in path:
-            node.visit_count += 1
-            node.value_sum += value.item() if node.to_play == history.last_action().player else -value.item()
+        leaf_player = node.to_play.player
+        for path_node in reversed(path):
+            path_node.visit_count += 1
+            path_node.value_sum += value.item() if path_node.to_play.player == leaf_player else -value.item()
 
-            minmax.newBoundary(node.discount * node.value() + node.reward)
-            value = value * config.discount + node.reward
-
-    game_wrapper.action_history.history = game_wrapper.action_history.history[:game_wrapper_history_len]
+            minmax.newBoundary(path_node.discount * path_node.value() + path_node.reward)
+            value = path_node.reward - value * config.discount
+            leaf_player = -leaf_player
 
 def play(wrapper: MuZeroGameWrapper, network: Network, config: MuZeroConfig):
     while not wrapper.gameOver():
@@ -232,8 +229,17 @@ def getMuZeroAction(player: Player, network: Network, config: MuZeroConfig, wrap
     node = Node(0, player, hidden_state)
 
     #expand node with legal actions
-    legal_moves = [Action(idx, node.to_play, coordinates) for idx, coordinates in enumerate(wrapper.legalMoves(wrapper.currentPlayer()))]
-    node.expand(legal_moves, hidden_state, policy, value)
+    legal_moves = [
+        Action(coordinates[1] * config.board_gridsize + coordinates[0], node.to_play, coordinates)
+        for coordinates in wrapper.legalMoves(wrapper.currentPlayer())
+    ]
+    next_players = {}
+    for action in legal_moves:
+        next_game = deepcopy(wrapper.game)
+        next_game.makeMove(action.coordinates, action.player.player)
+        next_player = next_game.current_player if next_game.winner is None else action.player.player
+        next_players[action.index] = Player(next_player)
+    node.expand(legal_moves, hidden_state, policy, value, next_players)
 
     node.addNoise(config)
 
@@ -266,10 +272,10 @@ def randomvsMuzero(player_random: Player, player_ai: Player, network: Network, c
     wrapper = MuZeroGameWrapper(game, config)
 
     while not wrapper.gameOver():
-        legal_moves = wrapper.legalMoves(player_random)
         if(wrapper.currentPlayer() == player_random):
-            action = Action(wrapper.moves, player_random,
-                            legal_moves[choice(len(legal_moves))])
+            legal_moves = wrapper.legalMoves(player_random)
+            coordinates = legal_moves[choice(len(legal_moves))]
+            action = Action(coordinates[1] * config.board_gridsize + coordinates[0], player_random, coordinates)
         else:
             action = getMuZeroAction(player_ai, network, config, wrapper)
         wrapper.performAction(action)
@@ -279,7 +285,6 @@ def muzerovsMuzero(player_1: Player, player_2: Player, network_1: Network, netwo
     wrapper = MuZeroGameWrapper(game, config)
 
     while not wrapper.gameOver():
-        legal_moves = wrapper.legalMoves(player_random)
         if(wrapper.currentPlayer() == player_1):
             action = getMuZeroAction(player_1, network_1, config, wrapper)
         else:
@@ -335,7 +340,7 @@ if __name__ == '__main__':
         print(game)
 
     elif option == 2:
-        networks = listdir('Data/')
+        networks = [name for name in listdir('Data/') if name.isdigit()]
         if(len(networks) != 0):
             file = '-1'
             while file not in networks + ['-1']:
@@ -359,7 +364,7 @@ if __name__ == '__main__':
         muzero(config, game, optimizer, network, storage, game_history)
 
     elif option == 4:
-        networks = listdir('Data/')
+        networks = [name for name in listdir('Data/') if name.isdigit()]
         if(len(networks) != 0):
             file = '-1'
             while file not in networks + ['-1']:

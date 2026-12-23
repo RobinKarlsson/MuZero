@@ -18,12 +18,12 @@ class Node(object):
         self.discount = discount
         self.reward = 0
 
-    def expand(self, actions: List[Action], hidden_state, policy, value):
+    def expand(self, actions: List[Action], hidden_state, policy, value, next_players=None):
         moves = [[action, policy[0, action.index].item()] for action in actions]
-        p_sum = policy.sum().item()
-        next_player = Player(-self.to_play.player)
+        p_sum = sum(p for _, p in moves)
         
         for action, p in moves:
+            next_player = next_players[action.index] if next_players and action.index in next_players else Player(-self.to_play.player)
             subnode = Node(p / p_sum, next_player, hidden_state)
             self.children.append([action, subnode])
 

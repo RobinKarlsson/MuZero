@@ -4,11 +4,6 @@ from string import ascii_lowercase
 from re import match
 from typing import List
 
-from ctypes import CDLL
-from os.path import abspath
-
-
-
 class Othello(object):
     def __init__(self, grid_size: int = 8):
         if(grid_size % 2 != 0 or grid_size < 4):
@@ -36,13 +31,12 @@ class Othello(object):
                 x = ascii_lowercase.index(validinput.group(1))
 
                 #coordinates outside board
-                if(x < 0 or y < 0 or x > self.grid_size or y > self.grid_size):
+                if(x < 0 or y < 0 or x >= self.grid_size or y >= self.grid_size):
                     return False
-
-            #ensure move is legal
-            if(self.legalMove([x, y], self.current_player)):
-                #execute move
-                self.makeMove([x, y], self.current_player)
+                if(self.legalMove([x, y], self.current_player)):
+                    self.makeMove([x, y], self.current_player)
+            else:
+                continue
 
     #get score for each player
     #return dict with squares owned by player 1, unclaimed and player -1
@@ -81,7 +75,10 @@ class Othello(object):
                 #switch active player
                 self.current_player = -player
 
-            #new player cant move -> gameover
+            elif(self.canMove(player)):
+                self.current_player = player
+
+            #neither player can move -> gameover
             else:
                 #determine victor
                 score = self.getScore()

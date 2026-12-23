@@ -2,7 +2,7 @@
 
 from typing import List
 from numpy import zeros, stack, array, float32
-from numpy import bool as np_bool
+from numpy import bool_
 from string import ascii_lowercase
 from re import match
 
@@ -18,6 +18,7 @@ class MuZeroGameWrapper(object):
         self.config = config
         self.action_history = action_history if action_history else ActionHistory()
         self.state_history = [self.getGameState()]
+        self.player_history = [self.game.current_player]
         self.moves = 0
         self.rewards = []
         self.root_node_values = []
@@ -44,7 +45,7 @@ class MuZeroGameWrapper(object):
             y = int(validinput.group(2)) - 1
             x = ascii_lowercase.index(validinput.group(1))
 
-            if(x < 0 or y < 0 or x > self.game.grid_size or y > self.game.grid_size):
+            if(x < 0 or y < 0 or x >= self.game.grid_size or y >= self.game.grid_size):
                 return False
         else:
             return False
@@ -67,6 +68,7 @@ class MuZeroGameWrapper(object):
 
         self.rewards.append(reward)
         self.state_history.append(self.getGameState())
+        self.player_history.append(self.game.current_player)
         self.moves += 1
         return action.player
 
@@ -77,18 +79,18 @@ class MuZeroGameWrapper(object):
     #representation of current gamestate
     def getGameState(self) -> array:
         board = array([array(x) for x in self.game.board])
-        return stack((board == -1, board == 1), axis = 0).astype(np_bool)
+        return stack((board == -1, board == 1), axis = 0).astype(bool_)
 
     #image of game
     def getImage(self, idx: int) -> array:
-        image = zeros((self.config.consider_backward_states * 2 + 1, self.config.board_gridsize, self.config.board_gridsize), np_bool)
+        image = zeros((self.config.consider_backward_states * 2 + 1, self.config.board_gridsize, self.config.board_gridsize), bool_)
 
         for i in range(min(idx, self.config.consider_backward_states)):
             image[(self.config.consider_backward_states - i - 1) * 2:
                   (self.config.consider_backward_states - i) * 2
                   ] = self.state_history[idx - i]
 
-        image[-1] = 0 if self.game.current_player == -1 else 1
+        image[-1] = 0 if self.player_history[idx] == -1 else (1 if self.player_history[idx] == 1 else 0)
 
         return image.astype(float32)
 

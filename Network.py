@@ -2,7 +2,7 @@
 
 import torch
 from os import listdir
-from numpy import ndarray, zeros, bool
+from numpy import ndarray
 from Action import Action
 from pickle import load, dump, HIGHEST_PROTOCOL
 
@@ -96,7 +96,10 @@ def loadNetwork(config: MuZeroConfig, file_network: str = None, file_optimizer: 
         file_network = 'Data/' + file_network
 
     if not network:
-        network = torch.load(file_network)
+        try:
+            network = torch.load(file_network, map_location=config.torch_device, weights_only=False)
+        except TypeError:
+            network = torch.load(file_network, map_location=config.torch_device)
 
     file_network = file_network.replace('Data/', '')
     try:
@@ -110,7 +113,13 @@ def loadNetwork(config: MuZeroConfig, file_network: str = None, file_optimizer: 
                 file_optimizer = f
                 break
 
-    optimizer = torch.load('Data/' + file_optimizer) if file_optimizer else getOptimizer(config, network)
+    if file_optimizer:
+        try:
+            optimizer = torch.load('Data/' + file_optimizer, map_location=config.torch_device, weights_only=False)
+        except TypeError:
+            optimizer = torch.load('Data/' + file_optimizer, map_location=config.torch_device)
+    else:
+        optimizer = getOptimizer(config, network)
 
     games = []
     for f in listdir('Data/'):

@@ -2,16 +2,21 @@
 
 from Network import Network
 from MuZeroConfig import MuZeroConfig
+from threading import Lock
+from copy import deepcopy
 
 class SharedStorage(object):
     def __init__(self):
         self._networks = {}
+        self._lock = Lock()
 
     def latest_network(self, config: MuZeroConfig) -> Network:
-        if self._networks:
-            return self._networks[max(self._networks.keys())]
-        else:
-            return Network(config).to(config.torch_device)
+        with self._lock:
+            if self._networks:
+                return deepcopy(self._networks[max(self._networks.keys())])
+            else:
+                return Network(config).to(config.torch_device)
 
     def save_network(self, step: int, network: Network):
-        self._networks[step] = network
+        with self._lock:
+            self._networks[step] = deepcopy(network)

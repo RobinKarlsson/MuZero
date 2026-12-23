@@ -32,4 +32,7 @@ class ReplayBuffer(object):
 
     def sample_position(self, game) -> int:
         # Random sample position from game
-        return choice(len(game.state_history) - self.config.num_unroll_steps)
+        max_position = len(game.state_history) - self.config.num_unroll_steps - 1
+        if max_position < 0:
+            max_position = len(game.state_history) - 1
+        return choice(max_position + 1)
