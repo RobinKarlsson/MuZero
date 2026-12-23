@@ -13,6 +13,7 @@ from torch import no_grad, from_numpy, cuda, int64, Tensor
 from torch.nn.functional import log_softmax
 
 from Games.Othello import Othello
+from Games.ConnectFour import ConnectFour
 from MuZeroGameWrapper import MuZeroGameWrapper
 from Network import Network, getOptimizer, saveNetwork, loadNetwork
 from NeuralNetworks import Representation, Prediction, Dynamics, Block
@@ -31,6 +32,11 @@ def currentTime():
     ram_usage = virtual_memory().percent
     cpu_usage = cpu_percent()
     return f'{datetime.now().strftime("%H:%M:%S")} ram/cpu usage: {ram_usage}/{cpu_usage}:'
+
+def actionIndex(game, coordinates, config):
+    if hasattr(game, 'actionIndex'):
+        return game.actionIndex(coordinates)
+    return coordinates[1] * config.board_cols + coordinates[0]
 
 def muzero(config: MuZeroConfig, game, optimizer, network: Network = None, storage: SharedStorage = None, game_history = None):
     if storage is None:
@@ -57,8 +63,8 @@ def muzero(config: MuZeroConfig, game, optimizer, network: Network = None, stora
 
     for epoch in range(network.steps+1, config.training_steps+1):
         if((epoch - 1) % config.checkpoint_interval == 0 and epoch > 1):
-            print(f'{currentTime()} saving network as Data/{epoch-1}')
-            saveNetwork(str(epoch-1), network, optimizer, replay_buffer.buffer)
+            print(f'{currentTime()} saving network as {config.data_dir}/{epoch-1}')
+            saveNetwork(str(epoch-1), network, optimizer, replay_buffer.buffer, config.data_dir)
 
         #populate replay_buffer with selfplay games
         #if((epoch - 1) % config.refresh_replaybuffer == 0 or len(replay_buffer.buffer) == 0):
@@ -119,7 +125,7 @@ def muzero(config: MuZeroConfig, game, optimizer, network: Network = None, stora
         thread.join()
 
     storage.save_network(config.training_steps, network)
-    saveNetwork(str(config.training_steps), network, optimizer, replay_buffer.buffer)
+    saveNetwork(str(config.training_steps), network, optimizer, replay_buffer.buffer, config.data_dir)
 
     return storage.latest_network(config)
 
@@ -142,10 +148,7 @@ def MCTS(config: MuZeroConfig, root_node: Node, game_wrapper: MuZeroGameWrapper,
         history = game_wrapper.action_history.clone()
         history.history = history.history[:game_wrapper_history_len]
         path = [root_node]
-        try:
-            simulated_game = game_wrapper.game_object(grid_size=game_wrapper.game.grid_size)
-        except TypeError:
-            simulated_game = game_wrapper.game_object()
+        simulated_game = game_wrapper.game_object()
         for action in history.history:
             simulated_game.makeMove(action.coordinates, action.player.player)
 
@@ -180,12 +183,8 @@ def MCTS(config: MuZeroConfig, root_node: Node, game_wrapper: MuZeroGameWrapper,
                 hidden_state, policy, value = network.recurrent_inference(config, path[-2].hidden_state, history.last_action())
 
             legal_moves = simulated_game.validMoves(simulated_game.current_player)
-            actions = [
-                Action(y * config.board_gridsize + x, node.to_play, [x, y])
-                for y in range(config.board_gridsize)
-                for x in range(config.board_gridsize)
-                if [x, y] in legal_moves
-            ]
+            actions = [Action(actionIndex(simulated_game, coordinates, config), node.to_play, coordinates)
+                       for coordinates in legal_moves]
             next_players = {}
             for action in actions:
                 next_game = deepcopy(simulated_game)
@@ -230,7 +229,7 @@ def getMuZeroAction(player: Player, network: Network, config: MuZeroConfig, wrap
 
     #expand node with legal actions
     legal_moves = [
-        Action(coordinates[1] * config.board_gridsize + coordinates[0], node.to_play, coordinates)
+        Action(wrapper.actionIndex(coordinates), node.to_play, coordinates)
         for coordinates in wrapper.legalMoves(wrapper.currentPlayer())
     ]
     next_players = {}
@@ -275,7 +274,7 @@ def randomvsMuzero(player_random: Player, player_ai: Player, network: Network, c
         if(wrapper.currentPlayer() == player_random):
             legal_moves = wrapper.legalMoves(player_random)
             coordinates = legal_moves[choice(len(legal_moves))]
-            action = Action(coordinates[1] * config.board_gridsize + coordinates[0], player_random, coordinates)
+            action = Action(wrapper.actionIndex(coordinates), player_random, coordinates)
         else:
             action = getMuZeroAction(player_ai, network, config, wrapper)
         wrapper.performAction(action)
@@ -302,7 +301,8 @@ def humanVsMuZero(player_colour: int, network: Network, config: MuZeroConfig, ga
 
             command = 'a0'
             while not wrapper.humanInput(command, player_human):
-                command = input('Type for example f4 to place a stone on f4: ')
+                prompt = 'Enter a column from 1 to 7: ' if isinstance(wrapper.game, ConnectFour) else 'Type for example f4 to place a stone on f4: '
+                command = input(prompt)
 
         else:
             action = getMuZeroAction(player_ai, network, config, wrapper)
@@ -311,6 +311,17 @@ def humanVsMuZero(player_colour: int, network: Network, config: MuZeroConfig, ga
             wrapper.performAction(action)
 
     print(wrapper.game)
+
+def selectGame(torch_device):
+    selection = None
+    while selection not in ('1', '2'):
+        selection = input('Games:\n 1 - Othello\n 2 - Connect Four\n')
+    if selection == '2':
+        config = MuZeroConfig(max_moves=42, board_rows=6, board_cols=7,
+                              action_space_size=7, td_steps=42,
+                              torch_device=torch_device, data_dir='Data/ConnectFour')
+        return ConnectFour, config
+    return Othello, MuZeroConfig(torch_device=torch_device)
 
 if __name__ == '__main__':
     if(cuda.is_available()):
@@ -322,25 +333,26 @@ if __name__ == '__main__':
 
     option = None
     while option not in [str(i) for i in range(1, 5)]:
-        option = input('Options:\n 1 - play without MuZero\n 2 - Play against MuZero\n 3 - Train MuZero\n')
+        option = input('Options:\n 1 - play without MuZero\n 2 - Play against MuZero\n 3 - Train MuZero\n 4 - Play against random\n')
 
     option = int(option)
     storage = SharedStorage()
 
-    config = MuZeroConfig(torch_device = torch_device)
-    game = Othello
+    game, config = selectGame(torch_device)
+    pathlibPath(config.data_dir).mkdir(parents=True, exist_ok=True)
 
     if option == 1:
-        game = game()
-
-        while game.canMove():
-            print(game)
-            command = input('Type for example f4 to place a stone on f4: ')
-            game.play(command)
-        print(game)
+        wrapper = MuZeroGameWrapper(game, config)
+        while not wrapper.gameOver():
+            print(wrapper.game)
+            prompt = 'Enter a column from 1 to 7: ' if game is ConnectFour else 'Type for example f4 to place a stone on f4: '
+            command = input(prompt)
+            while not wrapper.humanInput(command, wrapper.currentPlayer()):
+                command = input(prompt)
+        print(wrapper.game)
 
     elif option == 2:
-        networks = [name for name in listdir('Data/') if name.isdigit()]
+        networks = [name for name in listdir(config.data_dir) if name.isdigit()]
         if(len(networks) != 0):
             file = '-1'
             while file not in networks + ['-1']:
@@ -358,13 +370,13 @@ if __name__ == '__main__':
         steps, network, optimizer, game_history = loadNetwork(config)
 
         if(type(steps) == int):
-            print(f'{currentTime()} loading network Data/{steps}')
+            print(f'{currentTime()} loading network {config.data_dir}/{steps}')
             storage.save_network(steps, network)
 
         muzero(config, game, optimizer, network, storage, game_history)
 
     elif option == 4:
-        networks = [name for name in listdir('Data/') if name.isdigit()]
+        networks = [name for name in listdir(config.data_dir) if name.isdigit()]
         if(len(networks) != 0):
             file = '-1'
             while file not in networks + ['-1']:

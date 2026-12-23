@@ -12,9 +12,10 @@ class Action(object):
     
     self.coordinates = coordinates
 
-  def representation(self, gridsize: int):
-    representation = zeros((2, gridsize, gridsize), dtype = bool_)
-    representation[0 if self.player.player == -1 else 1, self.coordinates] = 1
+  def representation(self, rows: int, columns: int = None):
+    columns = rows if columns is None else columns
+    representation = zeros((2, rows, columns), dtype = bool_)
+    representation[0 if self.player.player == -1 else 1, self.coordinates[1], self.coordinates[0]] = 1
     return representation
 
   def __hash__(self):

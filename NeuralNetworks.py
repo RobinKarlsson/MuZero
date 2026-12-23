@@ -21,7 +21,7 @@ class Block(torch.nn.Module):
 
 #board -> hidden
 class Representation(torch.nn.Module):
-    def __init__(self, board_gridsize: int, channels: int, backward_states: int):
+    def __init__(self, latent_channels: int, channels: int, backward_states: int):
         super().__init__()
 
         self.nn = torch.nn.Sequential( #https://pytorch.org/docs/stable/generated/torch.nn.Sequential.html
@@ -34,7 +34,7 @@ class Representation(torch.nn.Module):
             Block(channels),
             Block(channels),
             torch.nn.Conv2d(in_channels = channels, #https://pytorch.org/docs/stable/generated/torch.nn.Conv2d.html
-                            out_channels = board_gridsize,
+                            out_channels = latent_channels,
                             kernel_size = 3,
                             padding = 1),
             torch.nn.ReLU()) #https://pytorch.org/docs/stable/generated/torch.nn.ReLU.html
@@ -44,13 +44,13 @@ class Representation(torch.nn.Module):
 
 #hidden -> value, policy
 class Prediction(torch.nn.Module):
-    def __init__(self, board_gridsize: int, board_size: int, action_space_size: int):
+    def __init__(self, latent_channels: int, board_rows: int, board_cols: int, action_space_size: int):
         super().__init__()
 
-        d_board_size = board_size * 2
+        d_board_size = board_rows * board_cols * 2
 
         self.nn_policy = torch.nn.Sequential( #https://pytorch.org/docs/stable/generated/torch.nn.Sequential.html
-            torch.nn.Conv2d(in_channels = board_gridsize, #https://pytorch.org/docs/stable/generated/torch.nn.Conv2d.html
+            torch.nn.Conv2d(in_channels = latent_channels, #https://pytorch.org/docs/stable/generated/torch.nn.Conv2d.html
                             out_channels = 2,
                             kernel_size = 1),
             torch.nn.ReLU(), #https://pytorch.org/docs/stable/generated/torch.nn.ReLU.html
@@ -63,7 +63,7 @@ class Prediction(torch.nn.Module):
             torch.nn.Softmax(dim=1)) #https://pytorch.org/docs/stable/generated/torch.nn.Softmax.html
 
         self.nn_value = torch.nn.Sequential( #https://pytorch.org/docs/stable/generated/torch.nn.Sequential.html
-            torch.nn.Conv2d(in_channels = board_gridsize, #https://pytorch.org/docs/stable/generated/torch.nn.Conv2d.html
+            torch.nn.Conv2d(in_channels = latent_channels, #https://pytorch.org/docs/stable/generated/torch.nn.Conv2d.html
                             out_channels = 2,
                             kernel_size = 1),
             torch.nn.ReLU(), #https://pytorch.org/docs/stable/generated/torch.nn.ReLU.html
@@ -78,11 +78,11 @@ class Prediction(torch.nn.Module):
         return policy, value
 
 class Dynamics(torch.nn.Module):
-    def __init__(self, board_gridsize: int, channels: int):
+    def __init__(self, latent_channels: int, channels: int):
         super().__init__()
 
         self.nn = torch.nn.Sequential( #https://pytorch.org/docs/stable/generated/torch.nn.Sequential.html
-            torch.nn.Conv2d(in_channels = board_gridsize + 2, #https://pytorch.org/docs/stable/generated/torch.nn.Conv2d.html
+            torch.nn.Conv2d(in_channels = latent_channels + 2, #https://pytorch.org/docs/stable/generated/torch.nn.Conv2d.html
                             out_channels = channels,
                             kernel_size = 3,
                             padding = 1,
@@ -92,7 +92,7 @@ class Dynamics(torch.nn.Module):
             Block(channels),
             Block(channels),
             torch.nn.Conv2d(in_channels = channels, #https://pytorch.org/docs/stable/generated/torch.nn.Conv2d.html
-                            out_channels = board_gridsize,
+                            out_channels = latent_channels,
                             kernel_size = 3,
                             padding = 1,
                             bias = False),

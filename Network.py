@@ -1,7 +1,7 @@
 #python 3.8
 
 import torch
-from os import listdir
+from pathlib import Path
 from numpy import ndarray
 from Action import Action
 from pickle import load, dump, HIGHEST_PROTOCOL
@@ -17,17 +17,18 @@ class Network(torch.nn.Module):
         
         super().__init__()
 
-        self.representation = representation(config.board_gridsize,
+        self.representation = representation(config.latent_channels,
                                              config.channels,
                                              config.consider_backward_states * 2 + 1
                                              ).to(config.torch_device)
 
-        self.dynamics = dynamics(config.board_gridsize,
+        self.dynamics = dynamics(config.latent_channels,
                                  config.channels
                                  ).to(config.torch_device)
 
-        self.prediction = prediction(config.board_gridsize,
-                                     config.board_size,
+        self.prediction = prediction(config.latent_channels,
+                                     config.board_rows,
+                                     config.board_cols,
                                      config.action_space_size
                                      ).to(config.torch_device)
 
@@ -47,7 +48,7 @@ class Network(torch.nn.Module):
     
     def recurrent_inference(self, config: MuZeroConfig, hidden_state, action: Action):
         # dynamics + prediction function
-        action_representation = torch.from_numpy(action.representation(config.board_gridsize)).to(config.torch_device)
+        action_representation = torch.from_numpy(action.representation(config.board_rows, config.board_cols)).to(config.torch_device)
         
         if hidden_state.ndim == 3:
             hidden_state = hidden_state.unsqueeze(0)
@@ -62,71 +63,69 @@ def getOptimizer(config, network):
     optimizer = torch.optim.SGD(network.parameters(), lr = config.lr_init, weight_decay = config.weight_decay, momentum = config.momentum)
     return optimizer
 
-def saveNetwork(file_network: str, network: Network, optimizer: torch.optim = None, games = None):
-    if not 'Data/' in file_network:
-        file_network = 'Data/' + file_network
+def saveNetwork(file_network: str, network: Network, optimizer: torch.optim = None, games = None, data_dir: str = 'Data'):
+    data_path = Path(data_dir)
+    data_path.mkdir(parents=True, exist_ok=True)
+    network_path = Path(file_network)
+    if not network_path.is_absolute() and network_path.parent == Path('.'):
+        network_path = data_path / network_path
 
-    torch.save(network, file_network)
-    if(optimizer):
-        torch.save(optimizer, 'Data/optimizer')
-    if(games):
-        with open('Data/games', 'wb') as handle:
+    torch.save(network, network_path)
+    if optimizer is not None:
+        torch.save(optimizer, data_path / 'optimizer')
+    if games is not None:
+        with open(data_path / 'games', 'wb') as handle:
             dump(games, handle, protocol = HIGHEST_PROTOCOL)
 
 def loadNetwork(config: MuZeroConfig, file_network: str = None, file_optimizer: str = None):
     network = None
-    if(file_network == None):
-        greatest_step = 0
-        for f in listdir('Data/'):
+    data_path = Path(config.data_dir)
+    data_path.mkdir(parents=True, exist_ok=True)
+    if file_network is None:
+        checkpoints = []
+        for checkpoint in data_path.iterdir():
             try:
-                f = int(f)
+                step = int(checkpoint.name)
             except ValueError:
                 continue
 
-            if(f > greatest_step):
-                greatest_step = f
-
-        if(greatest_step != 0):
-            file_network = str(greatest_step)
+            if checkpoint.is_file():
+                checkpoints.append((step, checkpoint))
+        if checkpoints:
+            file_network = str(max(checkpoints, key=lambda item: item[0])[1])
         else:
-            file_network = "0"
+            file_network = str(data_path / '0')
             network = Network(config).to(config.torch_device)
     
-    if not 'Data/' in file_network:
-        file_network = 'Data/' + file_network
+    network_path = Path(file_network)
+    if not network_path.is_absolute() and network_path.parent == Path('.'):
+        network_path = data_path / network_path
 
-    if not network:
+    if network is None:
         try:
-            network = torch.load(file_network, map_location=config.torch_device, weights_only=False)
+            network = torch.load(network_path, map_location=config.torch_device, weights_only=False)
         except TypeError:
-            network = torch.load(file_network, map_location=config.torch_device)
+            network = torch.load(network_path, map_location=config.torch_device)
 
-    file_network = file_network.replace('Data/', '')
     try:
-        file_network = int(file_network)
+        step = int(network_path.name)
     except ValueError:
-        file_network = 0
+        step = 0
 
-    if(file_optimizer == None):
-        for f in listdir('Data/'):
-            if(f == 'optimizer'):
-                file_optimizer = f
-                break
+    optimizer_path = data_path / file_optimizer if file_optimizer else data_path / 'optimizer'
 
-    if file_optimizer:
+    if optimizer_path.is_file():
         try:
-            optimizer = torch.load('Data/' + file_optimizer, map_location=config.torch_device, weights_only=False)
+            optimizer = torch.load(optimizer_path, map_location=config.torch_device, weights_only=False)
         except TypeError:
-            optimizer = torch.load('Data/' + file_optimizer, map_location=config.torch_device)
+            optimizer = torch.load(optimizer_path, map_location=config.torch_device)
     else:
         optimizer = getOptimizer(config, network)
 
     games = []
-    for f in listdir('Data/'):
-        if(f == 'games'):
-            with open('Data/games', 'rb') as handle:
-                games = load(handle)
-            break
+    if (data_path / 'games').is_file():
+        with open(data_path / 'games', 'rb') as handle:
+            games = load(handle)
     
-    return file_network, network.to(config.torch_device), optimizer, games
+    return step, network.to(config.torch_device), optimizer, games
 

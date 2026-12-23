@@ -30,7 +30,7 @@ class NInRow(object):
             #winning move
             if(greatest_path >= self.n):
                 self.winner = player
-                reward = player
+                reward = 1
 
             #if new player can move
             elif(self.canMove()):
